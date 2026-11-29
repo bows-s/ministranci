@@ -3,7 +3,7 @@
     // Wszystkie elementy DOM są powyżej tego skryptu w HTML, więc są dostępne.
     // Lista ministrantów jest już w HTML (0 ms czekania)!
     // =============================================================
-    var APP_VERSION = '1.7.4';
+    var APP_VERSION = '1.7.7';
 
     function sprawdzWersjeAplikacji() {
       try {
@@ -516,30 +516,30 @@
             });
 
             var zgloszeniTekst = zgloszeni.length > 0 ? zgloszeni.join(', ') : 'Brak (bądź pierwszy!)';
-            var ikona = '';
             var dispH = cleanTime(l.godzina) || l.godzina;
             if (!dispH || dispH.indexOf('24') !== -1 || dispH === '19:24' || dispH === '20:24') {
               dispH = (Number(l.dzien) === 14) ? '10:00' : '11:00';
             }
+            var punktyLit = l.punkty || 4;
 
             htmlL += '<div class="card" style="border:1px solid rgba(99,102,241,0.3); background:#18181b; margin-bottom:12px; padding:14px; box-shadow:0 4px 14px rgba(0,0,0,0.3);">' +
                        '<div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">' +
-                         '<div>' +
+                         '<div style="width:100%;">' +
                            '<span style="background:rgba(99,102,241,0.15); color:#a5b4fc; border:1px solid rgba(99,102,241,0.3); font-size:10px; font-weight:800; letter-spacing:0.5px; padding:3px 8px; border-radius:12px; display:inline-block; margin-bottom:4px; text-transform:uppercase;">' +
-                             'SŁUŻBA DODATKOWA • +' + (l.punkty || 3) + ' PKT' +
+                             'SŁUŻBA DODATKOWA • +' + punktyLit + ' PKT' +
                            '</span>' +
                            '<h3 style="margin:2px 0 4px 0; font-size:16px; color:#fafafa;">' +
-                             ikona + ' ' + l.rodzaj + ' — ' + l.dataTekst + ' • Godz. ' + dispH +
+                             l.rodzaj + ' — ' + l.dataTekst + ' • Godz. ' + dispH +
                            '</h3>' +
-                           '<div style="font-size:12px; color:#a1a1aa; margin-top:3px;">' +
+                           '<div style="font-size:12px; color:#a1a1aa; margin-top:4px;">' +
                              'Zgłoszeni chętni (<b>' + zgloszeni.length + '</b>): <span style="color:#fafafa; font-weight:500;">' + zgloszeniTekst + '</span>' +
                            '</div>' +
                          '</div>' +
                        '</div>' +
                        '<div style="margin-top:10px; display:flex; gap:8px;">' +
                          (isSigned ?
-                           '<button type="button" class="btn-cancel" style="width:100%; padding:9px; font-size:13px; font-weight:700; background:rgba(239,68,68,0.15); color:#f87171; border:1px solid rgba(239,68,68,0.3);" onclick="przelaczZgloszenieLiturgia(\'' + l.id + '\')">Jesteś zgłoszony (Kliknij, aby zrezygnować)</button>' :
-                           '<button type="button" class="btn-action" style="width:100%; padding:9px; font-size:13px; font-weight:700; background:#6366f1; color:#ffffff; border:none; box-shadow:0 2px 8px rgba(99,102,241,0.3);" onclick="przelaczZgloszenieLiturgia(\'' + l.id + '\')">Zgłaszam się (Będę • +' + (l.punkty || 3) + ' pkt)</button>') +
+                           '<button type="button" class="btn-cancel" style="width:100%; padding:9px; font-size:13px; font-weight:700; background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.35); cursor:pointer;" onclick="przelaczZgloszenieLiturgia(\'' + l.id + '\')">Jesteś zgłoszony (Kliknij, aby zrezygnować)</button>' :
+                           '<button type="button" class="btn-action" style="width:100%; padding:9px; font-size:13px; font-weight:700; background:#6366f1; color:#ffffff; border:none; box-shadow:0 2px 8px rgba(99,102,241,0.3); cursor:pointer;" onclick="przelaczZgloszenieLiturgia(\'' + l.id + '\')">Zgłaszam się (Będę • +' + punktyLit + ' pkt)</button>') +
                        '</div>' +
                      '</div>';
           });
@@ -1159,7 +1159,7 @@
       if (listaWolneDiv) {
         var curW = (res.wolneZastepstwa || []).filter(function(z) {
           if (!z || !z.dzien) return false;
-          if (z.typ && z.typ !== 'Tydzień') return false;
+          if (z.typ && z.typ !== 'Tydzień' && z.typ !== 'Niedziela' && z.typ !== 'Dodatkowa') return false;
           if (z.status !== 'OCZEKUJE' && z.status) return false;
           if (z.dzien < res.dzisDzien) return false;
           var zG = cleanTime(z.godzina) || '18:00';
@@ -1176,7 +1176,7 @@
           var nY = daneKolejnegoMiesiaca.rok || res.rok;
           var nextKeyWz = wyznaczKluczMiesiaca(new Date(nY, nM, 1));
           nextW = daneKolejnegoMiesiaca.wolneZastepstwa.filter(function(z) {
-            return (!z.typ || z.typ === 'Tydzień') && (z.status === 'OCZEKUJE' || !z.status);
+            return (!z.typ || z.typ === 'Tydzień' || z.typ === 'Niedziela' || z.typ === 'Dodatkowa') && (z.status === 'OCZEKUJE' || !z.status);
           }).map(function(z) {
             var zOdd = (z.oddajacy || "").trim().toLowerCase();
             var isMine = !!(zOdd && (zOdd === myNamePulpit || zOdd.indexOf(myNamePulpit) !== -1 || myNamePulpit.indexOf(zOdd) !== -1));

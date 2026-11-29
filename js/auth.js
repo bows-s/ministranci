@@ -3,22 +3,84 @@
     // =============================================================
     var PIN_SALT = 'parafia_sw_jozefa_2026_';
 
+    function sha256FallbackJS(ascii) {
+      function rightRotate(value, amount) {
+        return (value >>> amount) | (value << (32 - amount));
+      }
+      var mathPow = Math.pow;
+      var maxWord = mathPow(2, 32);
+      var lengthProperty = 'length';
+      var i, j, result = '';
+      var words = [];
+      var utf8 = unescape(encodeURIComponent(ascii));
+      var asciiBitLength = utf8[lengthProperty] * 8;
+      var hash = sha256FallbackJS.h = sha256FallbackJS.h || [];
+      var k = sha256FallbackJS.k = sha256FallbackJS.k || [];
+      var primeCounter = k[lengthProperty];
+      var isComposite = {};
+      for (var candidate = 2; primeCounter < 64; candidate++) {
+        if (!isComposite[candidate]) {
+          for (i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+          hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+          k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+        }
+      }
+      var h = hash.slice(0);
+      utf8 += '\x80';
+      while (utf8[lengthProperty] % 64 - 56) utf8 += '\x00';
+      for (i = 0; i < utf8[lengthProperty]; i++) {
+        j = utf8.charCodeAt(i);
+        words[i >> 2] |= j << ((3 - i) % 4) * 8;
+      }
+      words[words[lengthProperty]] = ((asciiBitLength / maxWord) | 0);
+      words[words[lengthProperty]] = (asciiBitLength);
+      for (j = 0; j < words[lengthProperty];) {
+        var w = words.slice(j, j += 16);
+        var oldHash = h.slice(0);
+        for (i = 0; i < 64; i++) {
+          var w15 = w[i - 15], w2 = w[i - 2];
+          var a = h[0], e = h[4];
+          var temp1 = h[7]
+            + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+            + ((e & h[5]) ^ ((~e) & h[6]))
+            + k[i]
+            + (w[i] = (i < 16) ? w[i] : (
+                w[i - 16]
+                + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+                + w[i - 7]
+                + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+              ) | 0);
+          var temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+            + ((a & h[1]) ^ (a & h[2]) ^ (h[1] & h[2]));
+          h = [(temp1 + temp2) | 0].concat(h);
+          h[4] = (h[4] + temp1) | 0;
+          h.length = 8;
+        }
+        for (i = 0; i < 8; i++) h[i] = (h[i] + oldHash[i]) | 0;
+      }
+      for (i = 0; i < 8; i++) {
+        for (j = 3; j + 1; j--) {
+          var b = (h[i] >> (j * 8)) & 255;
+          result += ((b < 16) ? '0' : '') + b.toString(16);
+        }
+      }
+      return result;
+    }
+
     async function obliczHashPIN(pin) {
       var str = PIN_SALT + (pin || '').toString().trim();
-      if (window.crypto && window.crypto.subtle) {
-        var encoder = new TextEncoder();
-        var data = encoder.encode(str);
-        var hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
-        var hashArray = Array.from(new Uint8Array(hashBuffer));
-        return hashArray.map(function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+      try {
+        if (window.crypto && window.crypto.subtle && typeof TextEncoder !== 'undefined') {
+          var encoder = new TextEncoder();
+          var data = encoder.encode(str);
+          var hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
+          var hashArray = Array.from(new Uint8Array(hashBuffer));
+          return hashArray.map(function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+        }
+      } catch(eCrypto) {
+        console.warn('crypto.subtle fallback do JS SHA-256:', eCrypto);
       }
-      var hash = 0;
-      for (var i = 0; i < str.length; i++) {
-        var char = str.charCodeAt(i);
-        hash = ((hash << 5) - hash) + char;
-        hash |= 0;
-      }
-      return 'simple_' + Math.abs(hash);
+      return sha256FallbackJS(str);
     }
 
     function wyznaczKluczMiesiaca(dataOdniesienia) {
@@ -482,28 +544,56 @@
         });
       }
 
+      function budujUrlPinREST(nazwisko) {
+        var pId = (typeof firebaseConfig !== 'undefined' && firebaseConfig.projectId) ? firebaseConfig.projectId : 'makole-85f32';
+        var aKey = (typeof firebaseConfig !== 'undefined' && firebaseConfig.apiKey) ? firebaseConfig.apiKey : 'AIzaSyAsgkKWXr-L3fDHQODxioVssvIGL9SQePk';
+        return 'https://firestore.googleapis.com/v1/projects/' + pId + '/databases/(default)/documents/autoryzacja_pin/' + encodeURIComponent(nazwisko) + '?key=' + aKey + '&_t=' + Date.now();
+      }
+
       async function pobierzPinPrzezREST(nazwisko) {
-        if (typeof fetch !== 'function' || typeof firebaseConfig === 'undefined' || !firebaseConfig.projectId || !firebaseConfig.apiKey) {
-          throw new Error('Brak konfiguracji REST');
+        var url = budujUrlPinREST(nazwisko);
+        if (typeof fetch === 'function') {
+          var res = await zLimitemCzasu(fetch(url, { method: 'GET' }), 8000);
+          if (res.status === 404) return { exists: false, data: null };
+          if (!res.ok) throw new Error('REST_HTTP_' + res.status);
+          var json = await res.json();
+          var pinHash = json && json.fields && json.fields.pinHash && json.fields.pinHash.stringValue;
+          return { exists: true, data: { pinHash: pinHash || '' } };
         }
-        var url = 'https://firestore.googleapis.com/v1/projects/' + firebaseConfig.projectId + '/databases/(default)/documents/autoryzacja_pin/' + encodeURIComponent(nazwisko) + '?key=' + firebaseConfig.apiKey;
-        var res = await zLimitemCzasu(fetch(url, { method: 'GET', cache: 'no-store' }), 6000);
-        if (res.status === 404) {
-          return { exists: false, data: null };
-        }
-        if (!res.ok) {
-          throw new Error('HTTP_' + res.status);
-        }
-        var json = await res.json();
-        var pinHash = json && json.fields && json.fields.pinHash && json.fields.pinHash.stringValue;
-        return { exists: true, data: { pinHash: pinHash || '' } };
+        throw new Error('NO_FETCH');
+      }
+
+      function pobierzPinPrzezXHR(nazwisko) {
+        return new Promise(function(resolve, reject) {
+          try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', budujUrlPinREST(nazwisko), true);
+            xhr.timeout = 8000;
+            xhr.onload = function() {
+              if (xhr.status === 404) return resolve({ exists: false, data: null });
+              if (xhr.status >= 200 && xhr.status < 300) {
+                try {
+                  var json = JSON.parse(xhr.responseText);
+                  var pinHash = json && json.fields && json.fields.pinHash && json.fields.pinHash.stringValue;
+                  resolve({ exists: true, data: { pinHash: pinHash || '' } });
+                } catch(eP) { reject(new Error('XHR_PARSE')); }
+              } else {
+                reject(new Error('XHR_HTTP_' + xhr.status));
+              }
+            };
+            xhr.onerror = function() { reject(new Error('XHR_NET_ERR')); };
+            xhr.ontimeout = function() { reject(new Error('XHR_TIMEOUT')); };
+            xhr.send();
+          } catch(eX) {
+            reject(eX);
+          }
+        });
       }
 
       async function zapiszPinPrzezREST(nazwisko, pinHash) {
-        if (typeof fetch !== 'function' || typeof firebaseConfig === 'undefined' || !firebaseConfig.projectId || !firebaseConfig.apiKey) {
-          throw new Error('Brak konfiguracji REST');
-        }
-        var url = 'https://firestore.googleapis.com/v1/projects/' + firebaseConfig.projectId + '/databases/(default)/documents/autoryzacja_pin/' + encodeURIComponent(nazwisko) + '?key=' + firebaseConfig.apiKey;
+        var pId = (typeof firebaseConfig !== 'undefined' && firebaseConfig.projectId) ? firebaseConfig.projectId : 'makole-85f32';
+        var aKey = (typeof firebaseConfig !== 'undefined' && firebaseConfig.apiKey) ? firebaseConfig.apiKey : 'AIzaSyAsgkKWXr-L3fDHQODxioVssvIGL9SQePk';
+        var url = 'https://firestore.googleapis.com/v1/projects/' + pId + '/databases/(default)/documents/autoryzacja_pin/' + encodeURIComponent(nazwisko) + '?key=' + aKey;
         var body = JSON.stringify({
           fields: {
             nazwisko: { stringValue: nazwisko },
@@ -515,8 +605,8 @@
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: body
-        }), 6000);
-        if (!res.ok) throw new Error('HTTP_PATCH_' + res.status);
+        }), 8000);
+        if (!res.ok) throw new Error('REST_PATCH_HTTP_' + res.status);
       }
 
       var u = (listaUzytkownikow || []).find(function(x) { return x.nazwisko === n; });
@@ -524,50 +614,78 @@
       btn.disabled = true;
       btn.innerHTML = '<span class="mini-spin"></span> Sprawdzanie PIN...';
 
+      var diagErrors = [];
       try {
         var pHash = await obliczHashPIN(p);
 
-        if (!dbFirestore) {
-          zalogujSukces();
-          return;
-        }
-
-        // Sprawdź w zabezpieczonej kolekcji autoryzacja_pin (z limitem 4s i automatycznym fallbackiem REST,
-        // aby zawieszona persistencja IndexedDB / WebChannel w PWA na telefonie nigdy nie blokowała logowania!)
+        // 1. Najpierw szybki, bezstanowy REST API (omija ewentualne blokady WebChannel / IndexedDB SDK na telefonach!)
         var authExists = false;
         var savedData = null;
+        var fetchedOk = false;
+
         try {
-          var authDoc = await zLimitemCzasu(dbFirestore.collection('autoryzacja_pin').doc(n).get(), 4000);
-          authExists = !!(authDoc && authDoc.exists);
-          savedData = authExists ? authDoc.data() : null;
-        } catch(errSdk) {
-          console.warn('Firestore SDK PIN timeout/error, przełączam na szybki REST API:', errSdk);
           var restRes = await pobierzPinPrzezREST(n);
           authExists = restRes.exists;
           savedData = restRes.data;
+          fetchedOk = true;
+        } catch(errRest) {
+          diagErrors.push('R:' + (errRest && errRest.message ? errRest.message : String(errRest)));
+        }
+
+        // 2. Fallback: XMLHttpRequest (gdy fetch był zablokowany lub zerwany)
+        if (!fetchedOk) {
+          try {
+            var xhrRes = await pobierzPinPrzezXHR(n);
+            authExists = xhrRes.exists;
+            savedData = xhrRes.data;
+            fetchedOk = true;
+          } catch(errXhr) {
+            diagErrors.push('X:' + (errXhr && errXhr.message ? errXhr.message : String(errXhr)));
+          }
+        }
+
+        // 3. Fallback: Firestore SDK (serwer, a potem cache lokalny jeśli istnieje)
+        if (!fetchedOk && dbFirestore) {
+          try {
+            var authDoc = await zLimitemCzasu(dbFirestore.collection('autoryzacja_pin').doc(n).get(), 6000);
+            authExists = !!(authDoc && authDoc.exists);
+            savedData = authExists ? authDoc.data() : null;
+            fetchedOk = true;
+          } catch(errSdk) {
+            diagErrors.push('S:' + (errSdk && (errSdk.code || errSdk.message) ? (errSdk.code || errSdk.message) : String(errSdk)));
+          }
+        }
+
+        if (!fetchedOk) {
+          throw new Error(diagErrors.join(' | ') || 'OFFLINE');
         }
 
         if (!authExists) {
           // Ustalenie PIN po raz pierwszy
           try {
-            await zLimitemCzasu(dbFirestore.collection('autoryzacja_pin').doc(n).set({
-              nazwisko: n,
-              pinHash: pHash,
-              utworzono: firebase.firestore.FieldValue.serverTimestamp()
-            }), 4000);
-          } catch(errSetSdk) {
-            console.warn('Firestore SDK set PIN timeout/error, zapisuję przez REST API:', errSetSdk);
             await zapiszPinPrzezREST(n, pHash);
+          } catch(errSetRest) {
+            if (dbFirestore) {
+              await zLimitemCzasu(dbFirestore.collection('autoryzacja_pin').doc(n).set({
+                nazwisko: n,
+                pinHash: pHash,
+                utworzono: firebase.firestore.FieldValue.serverTimestamp()
+              }), 6000);
+            } else {
+              throw errSetRest;
+            }
           }
           if (u) u.maPin = true;
-          try {
-            await zLimitemCzasu(dbFirestore.collection('konfiguracja').doc('uzytkownicy').set({
-              lista: (listaUzytkownikow || []).map(function(item) {
-                return { nazwisko: item.nazwisko, maPin: (item.nazwisko === n ? true : !!item.maPin) };
-              }),
-              zaktualizowano: firebase.firestore.FieldValue.serverTimestamp()
-            }, { merge: true }), 3000);
-          } catch(eU) {}
+          if (dbFirestore) {
+            try {
+              await zLimitemCzasu(dbFirestore.collection('konfiguracja').doc('uzytkownicy').set({
+                lista: (listaUzytkownikow || []).map(function(item) {
+                  return { nazwisko: item.nazwisko, maPin: (item.nazwisko === n ? true : !!item.maPin) };
+                }),
+                zaktualizowano: firebase.firestore.FieldValue.serverTimestamp()
+              }, { merge: true }), 3000);
+            } catch(eU) {}
+          }
           pokazToast('PIN został pomyślnie ustalony');
           zalogujSukces();
           return;
@@ -580,7 +698,15 @@
         }
       } catch(errAuth) {
         console.error('Błąd logowania:', errAuth);
-        alert('Błąd połączenia podczas sprawdzania PIN. Spróbuj ponownie.');
+        var kodBledu = (errAuth && errAuth.message) ? String(errAuth.message).substring(0, 120) : 'UNKNOWN';
+        var onlineStr = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 'offline' : 'online';
+        try {
+          if (typeof wyslijPowiadomienieTelegram === 'function') {
+            var uaShort = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent.substring(0, 90) : '';
+            wyslijPowiadomienieTelegram('⚠️ <b>Błąd logowania PIN (v1.9.4)</b>\nOsoba: ' + n + '\nStan: ' + onlineStr + '\nKod: ' + kodBledu + '\nUA: ' + uaShort);
+          }
+        } catch(eTg) {}
+        alert('Błąd połączenia podczas sprawdzania PIN [v1.9.4 | ' + onlineStr + ' | ' + kodBledu + ']. Spróbuj przełączyć Wi-Fi na dane komórkowe (4G/5G) i spróbuj ponownie.');
       } finally {
         btn.disabled = false;
         btn.innerHTML = 'Zaloguj się';

@@ -27,9 +27,16 @@
         }
         if (firebase.firestore) {
           dbFirestore = firebase.firestore();
-          // Bezpieczna persistencja bez synchronizacji kart, aby zapobiec zawieszeniom w PWA/Safari
+          // Automatyczne long-polling zapobiega zawieszaniu WebChannel w sieciach mobilnych / proxy
           try {
-            dbFirestore.enablePersistence().catch(function(err) {
+            dbFirestore.settings({
+              experimentalAutoDetectLongPolling: true,
+              merge: true
+            });
+          } catch(eSet) {}
+          // Bezpieczna persistencja z synchronizeTabs, aby zapobiec blokadom IndexedDB między PWA a Chrome
+          try {
+            dbFirestore.enablePersistence({ synchronizeTabs: true }).catch(function(err) {
               console.warn('Firestore persistence note:', err.code);
             });
           } catch(ePers) {}
