@@ -394,23 +394,69 @@ async function generujMiesiac(docelowyKlucz, forceOverwrite = false) {
     });
   }
 
-  // 7. Przeniesienie skumulowanego rankingu rocznego
+  // 7. Przeniesienie skumulowanego rankingu rocznego (z pełną historią punktyPoMiesiacach i aktualizacją miesiąca bazowego)
   const rankingRokPrzeniesiony = [];
   const prevRok = baza.rankingRok || baza.rankingMiesiac || [];
+  const bazaMiesiacNazwa = baza.nazwaMiesiaca || POLSKIE_MIESIACE[bMIdx];
+  const bazaRankingM = (baza.wiersze || [])
+    .filter(w => w && w.nazwisko && !nieaktywni.some(n => w.nazwisko.toLowerCase().includes(n.toLowerCase())))
+    .map(w => ({ nazwisko: w.nazwisko, normName: w.nazwisko.toLowerCase().trim(), punkty: typeof w.suma === 'number' ? w.suma : 0 }))
+    .sort((a, b) => (b.punkty - a.punkty) || a.nazwisko.localeCompare(b.nazwisko, 'pl'));
+  let pBM = 1;
+  bazaRankingM.forEach((r, idx) => {
+    if (idx > 0 && r.punkty < bazaRankingM[idx - 1].punkty) pBM = idx + 1;
+    r.pozycja = pBM;
+  });
+
   for (const nw of noweWiersze) {
-    const prevItem = prevRok.find(p => p.nazwisko && p.nazwisko.toLowerCase() === nw.nazwisko.toLowerCase());
+    const prevItem = prevRok.find(p => p.nazwisko && normalizujNazwiskoAscii(p.nazwisko) === normalizujNazwiskoAscii(nw.nazwisko));
+    const bazaRow = (baza.wiersze || []).find(bw => bw && bw.nazwisko && normalizujNazwiskoAscii(bw.nazwisko) === normalizujNazwiskoAscii(nw.nazwisko));
+    const bazaMItem = bazaRankingM.find(bm => normalizujNazwiskoAscii(bm.nazwisko) === normalizujNazwiskoAscii(nw.nazwisko));
+    const pmHist = (prevItem && Array.isArray(prevItem.punktyPoMiesiacach))
+      ? JSON.parse(JSON.stringify(prevItem.punktyPoMiesiacach))
+      : [];
+
+    if (bazaRow) {
+      const bazaPts = typeof bazaRow.suma === 'number' ? bazaRow.suma : 0;
+      const existingIdx = pmHist.findIndex(pm => pm.miesiac === bazaMiesiacNazwa || pm.miesiacIdx === bMIdx);
+      const entry = {
+        miesiac: bazaMiesiacNazwa,
+        miesiacIdx: bMIdx,
+        rok: bRok,
+        punkty: bazaPts,
+        pozycja: bazaMItem ? bazaMItem.pozycja : 1
+      };
+      if (existingIdx >= 0) pmHist[existingIdx] = entry;
+      else pmHist.push(entry);
+    }
+
+    const totalPts = pmHist.length > 0
+      ? Math.round(pmHist.reduce((acc, p) => acc + (typeof p.punkty === 'number' ? p.punkty : 0), 0) * 10) / 10
+      : (prevItem ? (prevItem.punkty || prevItem.suma || 0) : 0);
+
     rankingRokPrzeniesiony.push({
       nazwisko: nw.nazwisko,
-      punkty: prevItem ? (prevItem.punkty || prevItem.suma || 0) : 0,
-      grupa: nw.grupa
+      normName: nw.nazwisko.toLowerCase().trim(),
+      punkty: totalPts,
+      suma: totalPts,
+      grupa: nw.grupa,
+      punktyPoMiesiacach: pmHist
     });
   }
-  rankingRokPrzeniesiony.sort((a, b) => b.punkty - a.punkty);
+  rankingRokPrzeniesiony.sort((a, b) => (b.punkty - a.punkty) || a.nazwisko.localeCompare(b.nazwisko, 'pl'));
   let poz = 1;
   rankingRokPrzeniesiony.forEach((r, idx) => {
     if (idx > 0 && r.punkty < rankingRokPrzeniesiony[idx - 1].punkty) poz = idx + 1;
     r.pozycja = poz;
+    r.miejsce = poz;
   });
+
+  // Przeniesienie minusów rocznych i historii rankingów miesięcznych
+  const minusyRokPrzeniesione = JSON.parse(JSON.stringify(baza.rankingMinusyRok || baza.rankingMinusy || []));
+  const rankingiMiesiecyNowe = (baza.rankingiMiesiecy && !Array.isArray(baza.rankingiMiesiecy))
+    ? JSON.parse(JSON.stringify(baza.rankingiMiesiecy))
+    : {};
+  rankingiMiesiecyNowe[bazaMiesiacNazwa] = bazaRankingM;
 
   // 8. Złożenie kompletnego dokumentu stanu grafiku
   const nowyStanGrafiku = {
@@ -424,12 +470,15 @@ async function generujMiesiac(docelowyKlucz, forceOverwrite = false) {
       { nazwa: "III GRUPA (ZIELONA)", godzinaNiedziela: rotowaneGodziny["III GRUPA (ZIELONA)"] },
       { nazwa: "IV GRUPA (ŻÓŁTA)", godzinaNiedziela: rotowaneGodziny["IV GRUPA (ŻÓŁTA)"] }
     ],
+    godzinyGrup: rotowaneGodziny,
     wiersze: noweWiersze,
-    ranking: noweWiersze.map((w, idx) => ({ nazwisko: w.nazwisko, suma: 0, miejsce: 1, grupa: w.grupa })),
-    rankingMiesiac: noweWiersze.map((w, idx) => ({ nazwisko: w.nazwisko, punkty: 0, pozycja: 1, grupa: w.grupa })),
+    ranking: noweWiersze.map((w) => ({ nazwisko: w.nazwisko, suma: 0, punkty: 0, miejsce: 1, pozycja: 1, grupa: w.grupa })),
+    rankingMiesiac: noweWiersze.map((w) => ({ nazwisko: w.nazwisko, punkty: 0, suma: 0, pozycja: 1, miejsce: 1, grupa: w.grupa })),
     rankingRok: rankingRokPrzeniesiony,
-    rankingMinusy: [],
-    rankingiMiesiecy: baza.rankingiMiesiecy || [],
+    rankingMinusyMiesiac: [],
+    rankingMinusyRok: minusyRokPrzeniesione,
+    rankingMinusy: minusyRokPrzeniesione,
+    rankingiMiesiecy: rankingiMiesiecyNowe,
     gieldaTydzien: [],
     gieldaNiedziele: [],
     zamianyZastepstwa: [],

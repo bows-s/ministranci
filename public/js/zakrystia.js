@@ -4533,7 +4533,48 @@ function czyMaDostepDoZakrystii(nazwisko) {
                 m.miejsce = pMRS;
               });
 
-              transaction.update(docRef, {
+              // Przeliczenie rankingu rocznego (rankingRok) na serwerze w ramach tej samej transakcji
+              var serverRR = Array.isArray(sfData.rankingRok) ? JSON.parse(JSON.stringify(sfData.rankingRok)) : [];
+              if (serverRR.length > 0) {
+                serverRR.forEach(function(r) {
+                  var rNormS = (r.nazwisko || '').toLowerCase().trim();
+                  var matchWS = serverWiersze.find(function(w) {
+                    var nw = (w.nazwisko || '').toLowerCase().trim();
+                    return nw === rNormS || czyToSamoNazwisko(nw, rNormS);
+                  });
+                  var mPtsS = matchWS ? (matchWS.suma || 0) : 0;
+                  var matchRMS = rNowy.find(function(rn) { return czyToSamoNazwisko(rn.nazwisko, r.nazwisko); });
+                  var rnPozS = (matchRMS && (matchRMS.pozycja || matchRMS.miejsce)) ? (matchRMS.pozycja || matchRMS.miejsce) : undefined;
+                  if (Array.isArray(r.punktyPoMiesiacach)) {
+                    var sumPrevS = 0;
+                    var foundMS = false;
+                    r.punktyPoMiesiacach.forEach(function(pm) {
+                      if (pm.miesiac === curMNameS || pm.miesiacIdx === curMIdxS) {
+                        pm.punkty = mPtsS;
+                        if (rnPozS) pm.pozycja = rnPozS;
+                        foundMS = true;
+                      } else {
+                        sumPrevS += (pm.punkty || 0);
+                      }
+                    });
+                    if (!foundMS) {
+                      r.punktyPoMiesiacach.push({ miesiac: curMNameS, miesiacIdx: curMIdxS, rok: curRokS, punkty: mPtsS, pozycja: rnPozS });
+                    }
+                    r.punkty = Math.round((sumPrevS + mPtsS) * 10) / 10;
+                    r.suma = r.punkty;
+                  }
+                  if (matchWS && matchWS.grupa) r.grupa = matchWS.grupa;
+                });
+                serverRR.sort(function(a, b) { return (b.punkty || 0) - (a.punkty || 0); });
+                var pRRS = 1;
+                serverRR.forEach(function(r, idx) {
+                  if (idx > 0 && (r.punkty || 0) < (serverRR[idx - 1].punkty || 0)) pRRS = idx + 1;
+                  r.pozycja = pRRS;
+                  r.miejsce = pRRS;
+                });
+              }
+
+              var txUpdatePayload = {
                 wiersze: serverWiersze,
                 ranking: rNowy,
                 rankingMiesiac: rNowy,
@@ -4541,7 +4582,11 @@ function czyMaDostepDoZakrystii(nazwisko) {
                 rankingMinusyRok: serverRMR,
                 rankingMinusy: serverRMR,
                 zaktualizowano: firebase.firestore.FieldValue.serverTimestamp()
-              });
+              };
+              if (serverRR.length > 0) {
+                txUpdatePayload.rankingRok = serverRR;
+              }
+              transaction.update(docRef, txUpdatePayload);
 
               if (curSaveKey === targetDocKey) {
                 tabelaMiesiacaDane.wiersze = serverWiersze;
@@ -4550,6 +4595,9 @@ function czyMaDostepDoZakrystii(nazwisko) {
                 tabelaMiesiacaDane.rankingMinusyMiesiac = serverRMM;
                 tabelaMiesiacaDane.rankingMinusyRok = serverRMR;
                 tabelaMiesiacaDane.rankingMinusy = serverRMR;
+                if (serverRR.length > 0) {
+                  tabelaMiesiacaDane.rankingRok = serverRR;
+                }
                 try { localStorage.setItem('min_cached_tabela', JSON.stringify(tabelaMiesiacaDane)); } catch(e) {}
               }
             });
