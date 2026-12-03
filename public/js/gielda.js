@@ -54,6 +54,24 @@
     function czyWeekendZgloszeniePrzeterminowane(d, g, r, m) { return czyMszaJuzSieRozpoczela(d, g, r, m); }
     function czyTydzienZgloszeniePrzeterminowane(d, g, r, m) { return czyMszaJuzSieRozpoczela(d, g, r, m); }
 
+    function czyWszystkieDniAkceptowaneMinely(o, curY, curM) {
+      if (!o) return false;
+      var akcDni = o.akceptowaneDni || o.dniAkceptowane || [];
+      if (!Array.isArray(akcDni) || akcDni.length === 0) return false;
+      return akcDni.every(function(ad) {
+        var dNum = parseInt(ad, 10);
+        if (isNaN(dNum)) return true;
+        var gAd = (typeof pobierzGodzineDlaDniaTygodnia === 'function')
+          ? cleanTime(pobierzGodzineDlaDniaTygodnia(curY, curM, dNum))
+          : '';
+        if (!gAd) {
+          var dowAd = new Date(curY, curM, dNum).getDay();
+          gAd = (dowAd === 4) ? '17:00' : ((dowAd === 3 && curM !== 9) ? '08:00' : '18:00');
+        }
+        return czyMszaJuzSieRozpoczela(dNum, gAd, curY, curM);
+      });
+    }
+
     function autoRozliczWygasleOfertyFirestore(data) {
       if (!data || !dbFirestore) return;
       var curY = data.rok || (new Date()).getFullYear();
@@ -99,46 +117,55 @@
         var dO = o.dzienOddawany !== undefined ? o.dzienOddawany : o.dzien;
         var gO = cleanTime(o.godzina) || '18:00';
         var mszaWystartowala = czyMszaJuzSieRozpoczela(dO, gO, curY, curM);
+        var wszystkieAkceptowaneMinely = czyWszystkieDniAkceptowaneMinely(o, curY, curM);
 
-        if (mszaWystartowala) {
+        if (mszaWystartowala || (!o.autoOddaj && wszystkieAkceptowaneMinely)) {
           dirtyGt = true;
           var row = wiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
           if (row && row.komorki && row.komorki[dO - 1]) {
             if (row.komorki[dO - 1].wartosc === null || row.komorki[dO - 1].wartosc === undefined || row.komorki[dO - 1].wartosc === '') {
               row.komorki[dO - 1].wartosc = 0;
+              row.komorki[dO - 1].czyUsprawiedliwiony = true;
               dirtyWiersze = true;
             }
           }
           o.status = 'WYGASLA_USPRAWIEDLIWIONA';
-        } else if (o.autoOddaj && czyZbytPoznoNaWystawienie(dO, gO, curY, curM)) {
-          // Jeśli nikt się nie wymienił na 2h przed mszą, automatycznie przekształć na wolny dyżur (+4 pkt) do wzięcia aż do momentu mszy
+        } else if (o.autoOddaj && (wszystkieAkceptowaneMinely || czyZbytPoznoNaWystawienie(dO, gO, curY, curM))) {
+          // Jeśli nikt się nie wymienił (wszystkie akceptowane dni już minęły lub zostało <2h do mszy),
+          // automatycznie usprawiedliw (0 pkt) i przekształć na wolny dyżur (+4 pkt) do wzięcia aż do momentu mszy
           dirtyGt = true;
           var rowA = wiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
           if (rowA && rowA.komorki && rowA.komorki[dO - 1]) {
             if (rowA.komorki[dO - 1].wartosc === null || rowA.komorki[dO - 1].wartosc === undefined || rowA.komorki[dO - 1].wartosc === '') {
               rowA.komorki[dO - 1].wartosc = 0;
+              rowA.komorki[dO - 1].czyUsprawiedliwiony = true;
               dirtyWiersze = true;
             }
           }
           o.status = 'PRZEKSZTALCONA_NA_WOLNY';
           var wolne = data.wolneZastepstwa || [];
           var zam = data.zamianyZastepstwa || [];
-          var nowaWolna = {
-            id: 'z_auto_' + dO + '_' + Date.now(),
-            dzien: dO,
-            oddajacy: o.wystawiajacy,
-            godzina: gO,
-            typ: 'Tydzień',
-            status: 'OCZEKUJE',
-            punkty: 4,
-            utworzono: Date.now()
-          };
-          wolne.push(nowaWolna);
-          zam.push(nowaWolna);
-          data.wolneZastepstwa = wolne;
-          data.zamianyZastepstwa = zam;
-          dirtyWolne = true;
-          dirtyZamiany = true;
+          var juzJestWolne = wolne.some(function(z) {
+            return z && z.dzien === dO && czyToSamoNazwisko(z.oddajacy, o.wystawiajacy) && z.status === 'OCZEKUJE';
+          });
+          if (!juzJestWolne) {
+            var nowaWolna = {
+              id: 'z_auto_' + dO + '_' + Date.now(),
+              dzien: dO,
+              oddajacy: o.wystawiajacy,
+              godzina: gO,
+              typ: 'Tydzień',
+              status: 'OCZEKUJE',
+              punkty: 4,
+              utworzono: Date.now()
+            };
+            wolne.push(nowaWolna);
+            zam.push(nowaWolna);
+            data.wolneZastepstwa = wolne;
+            data.zamianyZastepstwa = zam;
+            dirtyWolne = true;
+            dirtyZamiany = true;
+          }
         }
       });
 

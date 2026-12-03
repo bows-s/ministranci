@@ -151,7 +151,9 @@ async function audyt() {
   gt.forEach(o => {
     if (o.status === 'AKTYWNA') {
       const oDzien = parseInt(o.dzienOddawany !== undefined ? o.dzienOddawany : o.dzien, 10);
-      if (oDzien <= dzisiaj) {
+      const akcDni = o.akceptowaneDni || o.dniAkceptowane || [];
+      const wszystkieAkcMinely = Array.isArray(akcDni) && akcDni.length > 0 && akcDni.every(ad => parseInt(ad, 10) <= dzisiaj);
+      if (oDzien <= dzisiaj || wszystkieAkcMinely) {
         o.status = 'WYGASLA_USPRAWIEDLIWIONA';
         zmieniono = true;
         wygaszoneGielda++;

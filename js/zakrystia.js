@@ -303,7 +303,8 @@
         var dO = o.dzienOddawany !== undefined ? o.dzienOddawany : o.dzien;
         var gO = cleanTime(o.godzina) || '18:00';
         var isStartedPassed = czyMszaJuzSieRozpoczela(dO, gO, currentYear, currentMonthIdx);
-        if (isStartedPassed || o.status === 'WYGASLA_USPRAWIEDLIWIONA' || o.status === 'PRZEKSZTALCONA_NA_WOLNY') {
+        var akcMinely = (typeof czyWszystkieDniAkceptowaneMinely === 'function') && czyWszystkieDniAkceptowaneMinely(o, currentYear, currentMonthIdx);
+        if (isStartedPassed || akcMinely || o.status === 'WYGASLA_USPRAWIEDLIWIONA' || o.status === 'PRZEKSZTALCONA_NA_WOLNY') {
           if (czyToSamoNazwisko(o.wystawiajacy, nazwisko)) {
             if (userRow && userRow.komorki && userRow.komorki[dO - 1]) {
               if (userRow.komorki[dO - 1].wartosc === null || userRow.komorki[dO - 1].wartosc === undefined || userRow.komorki[dO - 1].wartosc === '') {
@@ -757,6 +758,7 @@
           if (dO < currentDay) return false;
           var gO = o.godzina || pobierzGodzineDlaDniaTygodnia(currentYear, currentMonthIdx, dO);
           if (czyMszaJuzSieRozpoczela(dO, gO, currentYear, currentMonthIdx)) return false;
+          if (typeof czyWszystkieDniAkceptowaneMinely === 'function' && czyWszystkieDniAkceptowaneMinely(o, currentYear, currentMonthIdx)) return false;
           return true;
         }),
         gieldaNiedziele: (docData.gieldaNiedziele || (tabelaMiesiacaDane && tabelaMiesiacaDane.gieldaNiedziele) || []).filter(function(o) {

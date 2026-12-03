@@ -54,6 +54,24 @@
     function czyWeekendZgloszeniePrzeterminowane(d, g, r, m) { return czyMszaJuzSieRozpoczela(d, g, r, m); }
     function czyTydzienZgloszeniePrzeterminowane(d, g, r, m) { return czyMszaJuzSieRozpoczela(d, g, r, m); }
 
+    function czyWszystkieDniAkceptowaneMinely(o, curY, curM) {
+      if (!o) return false;
+      var akcDni = o.akceptowaneDni || o.dniAkceptowane || [];
+      if (!Array.isArray(akcDni) || akcDni.length === 0) return false;
+      return akcDni.every(function(ad) {
+        var dNum = parseInt(ad, 10);
+        if (isNaN(dNum)) return true;
+        var gAd = (typeof pobierzGodzineDlaDniaTygodnia === 'function')
+          ? cleanTime(pobierzGodzineDlaDniaTygodnia(curY, curM, dNum))
+          : '';
+        if (!gAd) {
+          var dowAd = new Date(curY, curM, dNum).getDay();
+          gAd = (dowAd === 4) ? '17:00' : ((dowAd === 3 && curM !== 9) ? '08:00' : '18:00');
+        }
+        return czyMszaJuzSieRozpoczela(dNum, gAd, curY, curM);
+      });
+    }
+
     function autoRozliczWygasleOfertyFirestore(data) {
       if (!data || !dbFirestore) return;
       var curY = data.rok || (new Date()).getFullYear();
@@ -99,46 +117,55 @@
         var dO = o.dzienOddawany !== undefined ? o.dzienOddawany : o.dzien;
         var gO = cleanTime(o.godzina) || '18:00';
         var mszaWystartowala = czyMszaJuzSieRozpoczela(dO, gO, curY, curM);
+        var wszystkieAkceptowaneMinely = czyWszystkieDniAkceptowaneMinely(o, curY, curM);
 
-        if (mszaWystartowala) {
+        if (mszaWystartowala || (!o.autoOddaj && wszystkieAkceptowaneMinely)) {
           dirtyGt = true;
           var row = wiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
           if (row && row.komorki && row.komorki[dO - 1]) {
             if (row.komorki[dO - 1].wartosc === null || row.komorki[dO - 1].wartosc === undefined || row.komorki[dO - 1].wartosc === '') {
               row.komorki[dO - 1].wartosc = 0;
+              row.komorki[dO - 1].czyUsprawiedliwiony = true;
               dirtyWiersze = true;
             }
           }
           o.status = 'WYGASLA_USPRAWIEDLIWIONA';
-        } else if (o.autoOddaj && czyZbytPoznoNaWystawienie(dO, gO, curY, curM)) {
-          // Jeśli nikt się nie wymienił na 2h przed mszą, automatycznie przekształć na wolny dyżur (+4 pkt) do wzięcia aż do momentu mszy
+        } else if (o.autoOddaj && (wszystkieAkceptowaneMinely || czyZbytPoznoNaWystawienie(dO, gO, curY, curM))) {
+          // Jeśli nikt się nie wymienił (wszystkie akceptowane dni już minęły lub zostało <2h do mszy),
+          // automatycznie usprawiedliw (0 pkt) i przekształć na wolny dyżur (+4 pkt) do wzięcia aż do momentu mszy
           dirtyGt = true;
           var rowA = wiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
           if (rowA && rowA.komorki && rowA.komorki[dO - 1]) {
             if (rowA.komorki[dO - 1].wartosc === null || rowA.komorki[dO - 1].wartosc === undefined || rowA.komorki[dO - 1].wartosc === '') {
               rowA.komorki[dO - 1].wartosc = 0;
+              rowA.komorki[dO - 1].czyUsprawiedliwiony = true;
               dirtyWiersze = true;
             }
           }
           o.status = 'PRZEKSZTALCONA_NA_WOLNY';
           var wolne = data.wolneZastepstwa || [];
           var zam = data.zamianyZastepstwa || [];
-          var nowaWolna = {
-            id: 'z_auto_' + dO + '_' + Date.now(),
-            dzien: dO,
-            oddajacy: o.wystawiajacy,
-            godzina: gO,
-            typ: 'Tydzień',
-            status: 'OCZEKUJE',
-            punkty: 4,
-            utworzono: Date.now()
-          };
-          wolne.push(nowaWolna);
-          zam.push(nowaWolna);
-          data.wolneZastepstwa = wolne;
-          data.zamianyZastepstwa = zam;
-          dirtyWolne = true;
-          dirtyZamiany = true;
+          var juzJestWolne = wolne.some(function(z) {
+            return z && z.dzien === dO && czyToSamoNazwisko(z.oddajacy, o.wystawiajacy) && z.status === 'OCZEKUJE';
+          });
+          if (!juzJestWolne) {
+            var nowaWolna = {
+              id: 'z_auto_' + dO + '_' + Date.now(),
+              dzien: dO,
+              oddajacy: o.wystawiajacy,
+              godzina: gO,
+              typ: 'Tydzień',
+              status: 'OCZEKUJE',
+              punkty: 4,
+              utworzono: Date.now()
+            };
+            wolne.push(nowaWolna);
+            zam.push(nowaWolna);
+            data.wolneZastepstwa = wolne;
+            data.zamianyZastepstwa = zam;
+            dirtyWolne = true;
+            dirtyZamiany = true;
+          }
         }
       });
 
@@ -1143,6 +1170,7 @@
             }
             if (targetIdx >= 0 && row.komorki[targetIdx]) {
               row.komorki[targetIdx].wartosc = 0; // Usprawiedliwienie 0 pkt na właściwy dzień mszy!
+              row.komorki[targetIdx].czyUsprawiedliwiony = true;
             }
           }
 
@@ -1180,6 +1208,38 @@
         zamknijModalOddajDyzur();
         pokazToast(isWeekend ? 'Zgłoszono nieobecność (0 pkt)' : 'Dyżur oddany na giełdę wolnych');
         odswiezDane();
+
+        // Powiadomienie na Telegram o zgłoszonej nieobecności:
+        try {
+          var realAlertD = dOdd;
+          if (isWeekend && cleanTime(godz) === '17:00') {
+            var dowAlert = new Date(targetRok, targetMiesiacIdx, dOdd).getDay();
+            realAlertD = (dowAlert === 0) ? (dOdd - 1) : dOdd;
+          }
+          var alertStan = (globalUser && globalUser.stan) ? globalUser.stan : {};
+          var dataTekst = (typeof formatujDateDnia === 'function')
+            ? formatujDateDnia(realAlertD, alertStan, targetRok, targetMiesiacIdx)
+            : (realAlertD + '.' + (targetMiesiacIdx + 1) + '.' + targetRok);
+          var typTekst = isWeekend ? 'Msza niedzielna' : 'Służba w tygodniu';
+          var lines = [
+            '⚠️ <b>Zgłoszono nieobecność w grafiku!</b>',
+            '',
+            '👤 Ministrant: <b>' + myName + '</b>',
+            '📅 Data: <b>' + dataTekst + '</b>' + (godz ? (' • godz. <b>' + cleanTime(godz) + '</b>') : ''),
+            '⛪ Typ: <b>' + typTekst + '</b>',
+            '🛡️ Status: <b>Usprawiedliwiony (0 pkt)</b>'
+          ];
+          if (isWeekend) {
+            lines.push('ℹ️ Dyżur weekendowy – ochrona przed -5 pkt.');
+          } else {
+            lines.push('🎟️ Dyżur trafił na giełdę wolnych (+4 pkt dla zastępcy).');
+          }
+          if (typeof wyslijPowiadomienieTelegram === 'function') {
+            wyslijPowiadomienieTelegram(lines.join('\n'));
+          }
+        } catch(errTel) {
+          console.warn('[Telegram] Błąd wysyłki powiadomienia o nieobecności:', errTel);
+        }
       } catch(err) {
         btn.disabled = false;
         btn.innerText = isWeekend ? 'Zgłoś nieobecność (0 pkt)' : 'Tak, oddaj na giełdę (+4 pkt)';
@@ -1199,18 +1259,24 @@
       var docRef = dbFirestore.collection('stan_grafiku').doc(docKey);
 
       try {
+        var alertRok = (new Date()).getFullYear();
+        var alertMiesiacIdx = (new Date()).getMonth();
         await dbFirestore.runTransaction(async function(transaction) {
           var sfDoc = await transaction.get(docRef);
           if (!sfDoc.exists) return;
           var data = sfDoc.data();
+          if (data.rok) alertRok = data.rok;
+          if (data.miesiacIdx !== undefined) alertMiesiacIdx = data.miesiacIdx;
           var wiersze = data.wiersze || [];
           var row = wiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, myName); });
           if (row && row.komorki) {
             if (row.komorki[dNum - 1] && (row.komorki[dNum - 1].wartosc === 0 || row.komorki[dNum - 1].wartosc === '0')) {
               row.komorki[dNum - 1].wartosc = null;
+              row.komorki[dNum - 1].czyUsprawiedliwiony = false;
             }
             if (dNum > 1 && row.komorki[dNum - 2] && (row.komorki[dNum - 2].wartosc === 0 || row.komorki[dNum - 2].wartosc === '0')) {
               row.komorki[dNum - 2].wartosc = null;
+              row.komorki[dNum - 2].czyUsprawiedliwiony = false;
             }
           }
           transaction.update(docRef, {
@@ -1220,6 +1286,26 @@
         });
         pokazToast('Wycofano zgłoszenie nieobecności.');
         odswiezDane();
+
+        // Powiadomienie na Telegram o wycofaniu nieobecności:
+        try {
+          var dataTekst = (typeof formatujDateDnia === 'function')
+            ? formatujDateDnia(dNum, null, alertRok, alertMiesiacIdx)
+            : (dNum + '.' + (alertMiesiacIdx + 1) + '.' + alertRok);
+          var lines = [
+            '↩️ <b>Wycofano zgłoszenie nieobecności</b>',
+            '',
+            '👤 Ministrant: <b>' + myName + '</b>',
+            '📅 Data: <b>' + dataTekst + '</b>',
+            '⛪ Typ: <b>Msza niedzielna</b>',
+            '✅ Status: <b>Powrót do normalnego dyżuru</b>'
+          ];
+          if (typeof wyslijPowiadomienieTelegram === 'function') {
+            wyslijPowiadomienieTelegram(lines.join('\n'));
+          }
+        } catch(errTel) {
+          console.warn('[Telegram] Błąd wysyłki powiadomienia o wycofaniu nieobecności:', errTel);
+        }
       } catch(err) {
         alert(err.message || 'Wystąpił błąd podczas wycofywania nieobecności.');
       }
@@ -1254,6 +1340,7 @@
             if (row && row.komorki && row.komorki[anulowanyDzien - 1]) {
               if (row.komorki[anulowanyDzien - 1].wartosc === 0 || row.komorki[anulowanyDzien - 1].wartosc === '0') {
                 row.komorki[anulowanyDzien - 1].wartosc = null;
+                row.komorki[anulowanyDzien - 1].czyUsprawiedliwiony = false;
               }
             }
           }
@@ -1291,6 +1378,29 @@
         });
         pokazToast('Dyżur wycofany z giełdy');
         odswiezDane();
+
+        try {
+          if (anulowanyDzien) {
+            var alertRok = (tabelaMiesiacaDane && tabelaMiesiacaDane.rok) || (new Date()).getFullYear();
+            var alertMiesiacIdx = (tabelaMiesiacaDane && tabelaMiesiacaDane.miesiacIdx !== undefined) ? tabelaMiesiacaDane.miesiacIdx : (new Date()).getMonth();
+            var dataTekst = (typeof formatujDateDnia === 'function')
+              ? formatujDateDnia(anulowanyDzien, null, alertRok, alertMiesiacIdx)
+              : (anulowanyDzien + '.' + (alertMiesiacIdx + 1) + '.' + alertRok);
+            var lines = [
+              '↩️ <b>Wycofano nieobecność / dyżur z giełdy</b>',
+              '',
+              '👤 Ministrant: <b>' + myName + '</b>',
+              '📅 Data: <b>' + dataTekst + '</b>',
+              '⛪ Typ: <b>Służba w tygodniu</b>',
+              '✅ Status: <b>Powrót do normalnego dyżuru</b>'
+            ];
+            if (typeof wyslijPowiadomienieTelegram === 'function') {
+              wyslijPowiadomienieTelegram(lines.join('\n'));
+            }
+          }
+        } catch(errTel) {
+          console.warn('[Telegram] Błąd wysyłki powiadomienia o wycofaniu:', errTel);
+        }
       } catch(err) {
         alert(err.message || 'Wystąpił błąd podczas wycofywania oferty.');
       }
@@ -1488,6 +1598,29 @@
         zamknijModalWezDyzur();
         pokazToast('Przejąłeś dyżur! Przyznano +4 pkt');
         odswiezDane();
+
+        // Powiadomienie na Telegram o przejęciu wolnego dyżuru:
+        try {
+          var oddajacyZ = (typeof wybranaOfertaDoWziecia === 'object' && wybranaOfertaDoWziecia.oddajacy) ? wybranaOfertaDoWziecia.oddajacy : 'Inny ministrant';
+          var dzienZ = (typeof wybranaOfertaDoWziecia === 'object' && wybranaOfertaDoWziecia.dzien) ? wybranaOfertaDoWziecia.dzien : null;
+          var curStanW = (globalUser && globalUser.stan) ? globalUser.stan : {};
+          var rokZ = (typeof wybranaOfertaDoWziecia === 'object' && wybranaOfertaDoWziecia.rok) || curStanW.rok || (new Date()).getFullYear();
+          var mIdxZ = (typeof wybranaOfertaDoWziecia === 'object' && wybranaOfertaDoWziecia.miesiacIdx !== undefined) ? wybranaOfertaDoWziecia.miesiacIdx : (curStanW.miesiacIdx !== undefined ? curStanW.miesiacIdx : (new Date()).getMonth());
+          var dataTekst = dzienZ ? formatujDateDnia(dzienZ, null, rokZ, mIdxZ) : '';
+          var lines = [
+            '🤝 <b>Przejęto wolny dyżur z giełdy!</b>',
+            '',
+            '👤 Zastępca: <b>' + myName + '</b>',
+            '👤 Za ministranta: <b>' + oddajacyZ + '</b>',
+            (dataTekst ? ('📅 Data: <b>' + dataTekst + '</b>\n') : '') +
+            '✅ Status: <b>Służba obsadzona</b>'
+          ];
+          if (typeof wyslijPowiadomienieTelegram === 'function') {
+            wyslijPowiadomienieTelegram(lines.join('\n'));
+          }
+        } catch(errTel) {
+          console.warn('[Telegram] Błąd wysyłki powiadomienia o przejęciu dyżuru:', errTel);
+        }
       } catch(err) {
         btn.disabled = false;
         btn.innerText = 'Weź dyżur (+4 pkt)';
