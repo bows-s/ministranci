@@ -194,15 +194,112 @@
       if (dirtyWiersze) payload.wiersze = wiersze;
 
       if (Object.keys(payload).length > 0) {
-        payload.zaktualizowano = firebase.firestore.FieldValue.serverTimestamp();
         var docKey = data.nazwaMiesiaca ? (data.nazwaMiesiaca + '_' + curY) : pobierzAktywnyKluczMiesiaca();
         var keysToUpdate = [docKey];
         var altKey = (typeof wyznaczWariantKluczaMiesiaca === 'function') ? wyznaczWariantKluczaMiesiaca(docKey) : null;
         if (altKey && altKey !== docKey) keysToUpdate.push(altKey);
 
+        // KRYTYCZNE BEZPIECZEŃSTWO: nigdy nie nadpisuj wierszy z pamięci klienta/cache!
+        // Zawsze używaj transakcji Firestore czytającej NAJŚWIEŻSZY dokument z serwera.
         keysToUpdate.forEach(function(k) {
-          dbFirestore.collection('stan_grafiku').doc(k).update(payload).catch(function(e) {
-            console.warn('Auto-rozliczenie wygasłych ofert sync błąd dla ' + k + ':', e);
+          dbFirestore.runTransaction(async function(transaction) {
+            var docRef = dbFirestore.collection('stan_grafiku').doc(k);
+            var sfDoc = await transaction.get(docRef);
+            if (!sfDoc.exists) return;
+            var sf = sfDoc.data() || {};
+            var sY = sf.rok || curY;
+            var sM = (sf.miesiacIdx !== undefined) ? sf.miesiacIdx : curM;
+            var sWiersze = sf.wiersze || [];
+            var sGn = sf.gieldaNiedziele || [];
+            var sGt = sf.gieldaTydzien || [];
+            var sWolne = sf.wolneZastepstwa || [];
+            var sZam = sf.zamianyZastepstwa || [];
+            var txPatch = {};
+            var txDirtyW = false, txDirtyGn = false, txDirtyGt = false, txDirtyWolne = false, txDirtyZam = false;
+
+            sGn.forEach(function(o) {
+              if (!o || o.status !== 'AKTYWNA') return;
+              var gO = cleanTime(o.godzinaOddawana || o.godzina || '10:00');
+              if (czyMszaJuzSieRozpoczela(o.dzien, gO, sY, sM)) {
+                o.status = 'WYGASLA_USPRAWIEDLIWIONA';
+                txDirtyGn = true;
+                var row = sWiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
+                if (row && row.komorki) {
+                  var realDay = (gO === '17:00') ? (o.dzien - 1) : o.dzien;
+                  if (row.komorki[realDay - 1] && (row.komorki[realDay - 1].wartosc === null || row.komorki[realDay - 1].wartosc === undefined || row.komorki[realDay - 1].wartosc === '')) {
+                    row.komorki[realDay - 1].wartosc = 0;
+                    row.komorki[realDay - 1].czyUsprawiedliwiony = true;
+                    txDirtyW = true;
+                  }
+                  if (realDay !== o.dzien && row.komorki[o.dzien - 1] && (row.komorki[o.dzien - 1].wartosc === null || row.komorki[o.dzien - 1].wartosc === undefined || row.komorki[o.dzien - 1].wartosc === '')) {
+                    row.komorki[o.dzien - 1].wartosc = 0;
+                    row.komorki[o.dzien - 1].czyUsprawiedliwiony = true;
+                    txDirtyW = true;
+                  }
+                }
+              }
+            });
+
+            sGt.forEach(function(o) {
+              if (!o || o.status !== 'AKTYWNA') return;
+              var dO = o.dzienOddawany !== undefined ? o.dzienOddawany : o.dzien;
+              var gO = cleanTime(o.godzina) || '18:00';
+              var mszaStart = czyMszaJuzSieRozpoczela(dO, gO, sY, sM);
+              var akcDone = czyWszystkieDniAkceptowaneMinely(o, sY, sM);
+
+              if (mszaStart || (!o.autoOddaj && akcDone)) {
+                txDirtyGt = true;
+                o.status = 'WYGASLA_USPRAWIEDLIWIONA';
+                var row = sWiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
+                if (row && row.komorki && row.komorki[dO - 1] && (row.komorki[dO - 1].wartosc === null || row.komorki[dO - 1].wartosc === undefined || row.komorki[dO - 1].wartosc === '')) {
+                  row.komorki[dO - 1].wartosc = 0;
+                  row.komorki[dO - 1].czyUsprawiedliwiony = true;
+                  txDirtyW = true;
+                }
+              } else if (o.autoOddaj && (akcDone || czyZbytPoznoNaWystawienie(dO, gO, sY, sM))) {
+                txDirtyGt = true;
+                o.status = 'PRZEKSZTALCONA_NA_WOLNY';
+                var rowA = sWiersze.find(function(w) { return czyToSamoNazwisko(w.nazwisko, o.wystawiajacy); });
+                if (rowA && rowA.komorki && rowA.komorki[dO - 1] && (rowA.komorki[dO - 1].wartosc === null || rowA.komorki[dO - 1].wartosc === undefined || rowA.komorki[dO - 1].wartosc === '')) {
+                  rowA.komorki[dO - 1].wartosc = 0;
+                  rowA.komorki[dO - 1].czyUsprawiedliwiony = true;
+                  txDirtyW = true;
+                }
+                var juzJestW = sWolne.some(function(z) {
+                  return z && z.dzien === dO && czyToSamoNazwisko(z.oddajacy, o.wystawiajacy) && z.status === 'OCZEKUJE';
+                });
+                if (!juzJestW) {
+                  var nW = { id: 'z_auto_' + dO + '_' + Date.now(), dzien: dO, oddajacy: o.wystawiajacy, godzina: gO, typ: 'Tydzień', status: 'OCZEKUJE', punkty: 4, utworzono: Date.now() };
+                  sWolne.push(nW);
+                  sZam.push(nW);
+                  txDirtyWolne = true;
+                  txDirtyZam = true;
+                }
+              }
+            });
+
+            if (sWolne.length > 0) {
+              var preLW = sWolne.length;
+              sWolne = sWolne.filter(function(z) {
+                if (!z || !z.dzien) return false;
+                if (z.status !== 'OCZEKUJE' && z.status) return true;
+                return !czyLiturgiaJuzMinela(parseInt(z.dzien, 10), cleanTime(z.godzina) || '18:00', null, sY, sM);
+              });
+              if (sWolne.length !== preLW) txDirtyWolne = true;
+            }
+
+            if (txDirtyGn) txPatch.gieldaNiedziele = sGn;
+            if (txDirtyGt) txPatch.gieldaTydzien = sGt;
+            if (txDirtyWolne) txPatch.wolneZastepstwa = sWolne;
+            if (txDirtyZam) txPatch.zamianyZastepstwa = sZam;
+            if (txDirtyW) txPatch.wiersze = sWiersze;
+
+            if (Object.keys(txPatch).length > 0) {
+              txPatch.zaktualizowano = firebase.firestore.FieldValue.serverTimestamp();
+              transaction.update(docRef, txPatch);
+            }
+          }).catch(function(e) {
+            console.warn('Auto-rozliczenie wygasłych ofert transakcja błąd dla ' + k + ':', e);
           });
         });
       }

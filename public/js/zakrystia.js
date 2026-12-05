@@ -807,7 +807,9 @@
           if (doc.exists && doc.data()) {
             tabelaMiesiacaDane = doc.data();
             try { localStorage.setItem('min_cached_tabela', JSON.stringify(tabelaMiesiacaDane)); } catch(e) {}
-            autoRozliczWygasleOfertyFirestore(doc.data());
+            if (!doc.metadata || !doc.metadata.fromCache) {
+              autoRozliczWygasleOfertyFirestore(doc.data());
+            }
 
             var widokTabeli = document.getElementById('widok-tabela-miesiaca');
             if (widokTabeli && widokTabeli.style.display !== 'none') {
